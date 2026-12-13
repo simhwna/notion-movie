@@ -7,6 +7,7 @@
 
 - `app` 안드로이드 앱. Kotlin, Jetpack Compose, 단일 모듈, minSdk 26
 - `scripts/refresh_top250.py` IMDb Top 250 수집과 노션 순위·평점 일괄 갱신
+- `scripts/imdb_dataset.py` 차트 페이지가 막힐 때 쓰는 공식 데이터셋 기반 근사 계산
 - `.github/workflows/refresh-imdb-top250.yml` 매주 월요일 새벽 4시 자동 실행
 - `data/top250.json` 순위 캐시. 앱이 아래 주소로 직접 읽는다
 

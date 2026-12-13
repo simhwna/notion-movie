@@ -4,6 +4,11 @@
 수집 우선순위
   1. imdb.com/chart/top 의 JSON-LD, __NEXT_DATA__, DOM
   2. top250.info/charts 표
+  3. IMDb 공식 공개 데이터셋(title.ratings, title.basics)의 가중평균 계산
+
+1, 2 는 실제 차트를 그대로 읽는다. 다만 IMDb 가 서버 IP 에 202 로 응답을 막고
+ top250.info 가 응답하지 않으면 3 으로 넘어간다. 3 은 공개 산식으로 계산한
+ 근사 순위라서 실제 차트와 순위가 조금씩 다를 수 있다.
 
 한국어 제목은 위키데이터 SPARQL 로 IMDb ID 별 ko 라벨과 ko 별칭을 받아서 총읍한다.
 제목으로 짝을 못 찾은 노션 행은 위키데이터 검색 API 로 되짚어 IMDb ID 를 찾는다.
@@ -30,6 +35,8 @@ from pathlib import Path
 import httpx
 from bs4 import BeautifulSoup
 
+import imdb_dataset
+
 IMDB_CHART_URL = 'https://www.imdb.com/chart/top/'
 INFO_CHART_URLS = ('https://top250.info/charts', 'http://top250.info/charts')
 OMDB_URL = 'https://www.omdbapi.com/'
@@ -41,6 +48,7 @@ REPORT_PATH = Path('data/sync-report.json')
 NOTION_API = 'https://api.notion.com/v1'
 NOTION_VERSION = '2025-09-03'
 NOTION_GAP = 0.4
+INFO_TIMEOUT = 12.0
 OMDB_GAP = 0.25
 OMDB_MAX_CALLS = 200
 WD_GAP = 0.3
@@ -82,9 +90,9 @@ def log(message):
     print(message, flush=True)
 
 
-def fetch_html(url):
+def fetch_html(url, timeout=30.0):
     try:
-        with httpx.Client(headers=BROWSER_HEADERS, timeout=30.0, follow_redirects=True) as client:
+        with httpx.Client(headers=BROWSER_HEADERS, timeout=timeout, follow_redirects=True) as client:
             response = client.get(url)
     except httpx.HTTPError as error:
         log('http fail {0} {1}'.format(url, error))
@@ -93,6 +101,17 @@ def fetch_html(url):
     if response.status_code != 200:
         return None
     return response.text
+
+
+def collect_from_datasets():
+    '''IMDb 공식 데이터셋으로 계산한 근사 순위. 마지막 수집 경로다.'''
+    try:
+        found = imdb_dataset.collect_top250(EXPECTED, log=log)
+    except Exception as error:
+        log('dataset source failed {0}'.format(error))
+        return []
+    log('dataset parsed {0}'.format(len(found)))
+    return found if len(found) == EXPECTED else []
 
 
 def imdb_id_from_url(url):
@@ -262,7 +281,7 @@ def collect_from_imdb():
 
 def collect_from_info():
     for url in INFO_CHART_URLS:
-        html = fetch_html(url)
+        html = fetch_html(url, timeout=INFO_TIMEOUT)
         if not html:
             continue
         found = dedupe(parse_top250_info(html))
@@ -277,10 +296,15 @@ def collect_chart():
     if found:
         log('chart source imdb ok 250')
         return found
-    log('imdb source failed, switching to fallback')
+    log('imdb source failed, trying top250.info')
     found = collect_from_info()
     if found:
         log('chart source top250.info ok 250')
+        return found
+    log('top250.info source failed, trying imdb datasets')
+    found = collect_from_datasets()
+    if found:
+        log('chart source imdb datasets ok 250')
         return found
     raise SystemExit('could not collect 250 entries, keeping the old cache file')
 
