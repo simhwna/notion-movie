@@ -14,6 +14,7 @@ def main():
             entry['titleKo'] = labels[entry['imdbId']]
         if alts.get(entry['imdbId']):
             entry['_koAlts'] = alts[entry['imdbId']]
+    source.carry_over_ko_titles(entries)
     source.write_cache(entries)
     try:
         report = sync_notion(entries, source)

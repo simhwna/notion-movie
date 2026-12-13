@@ -53,6 +53,8 @@ OMDB_GAP = 0.25
 OMDB_MAX_CALLS = 200
 WD_GAP = 0.3
 WD_MAX_LOOKUPS = 120
+WIKIDATA_ATTEMPTS = 3
+WIKIDATA_RETRY_GAP = 5.0
 EXPECTED = 250
 FAIL_LOG_LIMIT = 5
 CACHE_KEYS = ('rank', 'imdbId', 'title', 'rating', 'titleKo')
@@ -309,6 +311,20 @@ def collect_chart():
     raise SystemExit('could not collect 250 entries, keeping the old cache file')
 
 
+def sparql_rows(query):
+    '''Wikidata SPARQL 결과를 반환한다. 429 는 잠시 기다렸다가 다시 시도한다.'''
+    with httpx.Client(headers=WIKIDATA_HEADERS, timeout=90.0, follow_redirects=True) as client:
+        for attempt in range(WIKIDATA_ATTEMPTS):
+            response = client.post(WIKIDATA_URL, data={'query': query, 'format': 'json'})
+            if response.status_code == 200:
+                return response.json().get('results', {}).get('bindings', [])
+            log('wikidata sparql status {0} attempt {1}'.format(response.status_code, attempt + 1))
+            if response.status_code != 429 or attempt + 1 == WIKIDATA_ATTEMPTS:
+                return None
+            time.sleep(WIKIDATA_RETRY_GAP * (attempt + 1))
+    return None
+
+
 def fetch_ko_titles(entries):
     labels = {}
     alts = {}
@@ -323,14 +339,11 @@ def fetch_ko_titles(entries):
             'OPTIONAL { ?item skos:altLabel ?alt . FILTER(lang(?alt) = "ko") } }'
         )
         try:
-            with httpx.Client(headers=WIKIDATA_HEADERS, timeout=90.0, follow_redirects=True) as client:
-                response = client.post(WIKIDATA_URL, data={'query': query, 'format': 'json'})
-            if response.status_code != 200:
-                log('wikidata sparql status {0}'.format(response.status_code))
-                continue
-            rows = response.json().get('results', {}).get('bindings', [])
+            rows = sparql_rows(query)
         except (httpx.HTTPError, ValueError) as error:
             log('wikidata sparql failed {0}'.format(error))
+            continue
+        if rows is None:
             continue
         for row in rows:
             imdb_id = row.get('imdb', {}).get('value')
@@ -347,6 +360,39 @@ def fetch_ko_titles(entries):
         time.sleep(1.0)
     log('ko labels {0}, entries with ko alias {1}'.format(len(labels), len(alts)))
     return labels, alts
+
+
+def carry_over_ko_titles(entries, path=OUT_PATH):
+    '''한국어 제목을 받지 못한 항목은 직전 캐시의 값을 그대로 쓴다.
+
+    위키데이터가 429 로 막으면 제목 조회가 통째로 비는데, 그럴 때 캐시에
+    한국어 제목이 사라지지 않게 한다. 같은 IMDb ID 의 값만 가져온다.
+    '''
+    try:
+        previous = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(previous, list):
+        return 0
+    known = {}
+    for item in previous:
+        if not isinstance(item, dict):
+            continue
+        imdb_id = item.get('imdbId')
+        title_ko = item.get('titleKo')
+        if isinstance(imdb_id, str) and isinstance(title_ko, str) and title_ko.strip():
+            known[imdb_id] = title_ko
+    filled = 0
+    for entry in entries:
+        if entry.get('titleKo'):
+            continue
+        title_ko = known.get(entry.get('imdbId'))
+        if title_ko:
+            entry['titleKo'] = title_ko
+            filled += 1
+    if filled:
+        log('korean titles kept from the previous cache {0}'.format(filled))
+    return filled
 
 
 def write_cache(entries):
@@ -734,6 +780,7 @@ def main():
         bucket = alts.get(entry['imdbId'])
         if bucket:
             entry['_koAlts'] = bucket
+    carry_over_ko_titles(entries)
     write_cache(entries)
     try:
         report = sync_notion(entries)
